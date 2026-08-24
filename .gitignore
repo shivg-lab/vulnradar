@@ -1,0 +1,24 @@
+# Python environments and caches
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+
+# Generated local vector database
+cisa_db/
+
+# Local configuration and secrets
+.env
+.env.*
+*.pem
+*.key
+
+# Editor and operating-system files
+.DS_Store
+.idea/
+.vscode/
+~$*.docx
+
+# Runtime output
+*.log
