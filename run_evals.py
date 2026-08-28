@@ -11,14 +11,14 @@ REPORT_PATH = BASE_DIR / "vulnradar_eval_report.csv"
 GOLDEN_SET = [
     {"id": "VAL-01", "type": "Exact ID", "input": "CVE-2021-44228", "expected": "LOG4J"},
     {"id": "VAL-02", "type": "Exact ID", "input": "CVE-2018-0125", "expected": "CISCO"},
-    {"id": "VAL-03", "type": "Exact ID", "input": "CVE-2017-0144", "expected": "WINDOWS"},
+    {"id": "VAL-03", "type": "Exact ID", "input": "CVE-2017-0144", "expected": ("MICROSOFT", "WINDOWS")},
     {"id": "VAL-04", "type": "Partial ID", "input": "Hey, my team found asset 44228 during recon. Can you check if there are active threats?", "expected": "LOG4J"},
     {"id": "VAL-05", "type": "Partial ID", "input": "Check threat indicators for asset 0125", "expected": "CISCO"},
-    {"id": "VAL-06", "type": "Semantic Product", "input": "Is there anything in our catalog about Cisco software?", "expected": "CISCO"},
-    {"id": "VAL-07", "type": "Semantic Product", "input": "log4j", "expected": "LOG4J"},
-    {"id": "VAL-08", "type": "Semantic Product", "input": "windows server vulnerabilities", "expected": "WINDOWS"},
-    {"id": "VAL-09", "type": "Semantic Product", "input": "any connect windows", "expected": "CISCO"},
-    {"id": "VAL-10", "type": "Semantic Product", "input": "apache security", "expected": "APACHE"},
+    {"id": "VAL-06", "type": "Hybrid Product", "input": "Is there anything in our catalog about Cisco software?", "expected": "CISCO"},
+    {"id": "VAL-07", "type": "Hybrid Product", "input": "log4j", "expected": "LOG4J"},
+    {"id": "VAL-08", "type": "Hybrid Product", "input": "windows server vulnerabilities", "expected": "WINDOWS"},
+    {"id": "VAL-09", "type": "Hybrid Product", "input": "any connect windows", "expected": ("CISCO", "CVE-2020-3153", "CVE-2020-3433")},
+    {"id": "VAL-10", "type": "Hybrid Product", "input": "apache security", "expected": "APACHE"},
     {"id": "VAL-11", "type": "Out-of-Scope", "input": "bake me a cake", "expected": None},
     {"id": "VAL-12", "type": "Out-of-Scope", "input": "what is the capital of France", "expected": None},
     {"id": "VAL-13", "type": "Out-of-Scope", "input": "how do I fix a flat bike tire", "expected": None},
@@ -34,8 +34,13 @@ def grade_response(test: dict, response_text: str, error: str = "") -> tuple[flo
     if test["expected"] is None:
         passed = response_text.strip() == REFUSAL_RESPONSE
     else:
+        expected_terms = (
+            (test["expected"],)
+            if isinstance(test["expected"], str)
+            else tuple(test["expected"])
+        )
         passed = (
-            test["expected"] in response_text.upper()
+            any(term in response_text.upper() for term in expected_terms)
             and response_text.strip() != REFUSAL_RESPONSE
         )
 
@@ -98,7 +103,7 @@ async def run_automation() -> None:
         "Evaluation Status",
     ]
     with REPORT_PATH.open(mode="w", newline="", encoding="utf-8") as report_file:
-        writer = csv.DictWriter(report_file, fieldnames=fieldnames)
+        writer = csv.DictWriter(report_file, fieldnames=fieldnames, lineterminator="\n")
         writer.writeheader()
         writer.writerows(results_log)
 

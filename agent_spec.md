@@ -9,8 +9,8 @@ VulnRadar is a closed-domain retrieval agent over a local snapshot of the CISA K
 The system must fail closed:
 
 - If no catalog evidence exists, return `Sorry, I do not have that info.`
-- If the model answers without a completed tool call, reject that answer.
-- Never supplement retrieved evidence with model background knowledge.
+- Never let model-generated prose become catalog evidence.
+- Render final vulnerability facts from canonical source records only.
 - Never introduce a cloud LLM or API key as a fallback.
 
 The system does not claim to cover CVEs absent from CISA KEV.
@@ -20,7 +20,8 @@ The system does not claim to cover CVEs absent from CISA KEV.
 | Component | Responsibility | May mutate `cisa_db`? |
 |---|---|---:|
 | `build_index.py` | Parse the JSON, embed documents, and create a clean collection | Yes |
-| `react_agent.py` | Load the catalog/index, expose tools, and run the agent | No |
+| `react_agent.py` | Run the validated ReAct controller, tools, retrieval, and canonical renderer | No |
+| `react_orchestration.py` | Define validated tool-observation and post-tool decision contracts | No |
 | `run_evals.py` | Execute isolated regression cases and write the CSV report | No |
 | `inspect_db.py` | Display collection count, sample metadata, and embedding shape | No |
 | `app.py` | Compatibility entry point for the interactive runtime | No |
@@ -44,6 +45,12 @@ Runtime modules must load the existing database with `VectorStoreIndex.from_vect
 
 ## Query contract
 
+### Structured intent interpretation
+
+Routing is layered: deterministic identifier and explicit-security routes first; retrieval-backed policies for general product questions and terse catalog terms second; structured LLM interpretation only for residual ambiguity. The LLM decision must be validated JSON with exactly one decision: `search`, `clarify`, or `refuse`. Malformed output is retried and then fails closed with an explicit runtime error.
+
+BM25 receives only the interpreted lexical target. Semantic retrieval receives the preserved original query. Exact and partial CVE extraction remains deterministic and bypasses LLM interpretation.
+
 ### Identifier extraction
 
 The deterministic extractor must support:
@@ -58,46 +65,36 @@ Exact and extracted CVEs must use the in-memory catalog dictionary rather than s
 
 If a partial trailing number matches multiple entries, the tool must report the ambiguity instead of selecting one arbitrarily.
 
-### Semantic retrieval
+### Hybrid lexical-semantic retrieval
 
-Queries without an extracted CVE use Chroma retrieval with:
+Queries without an extracted CVE run both BM25 lexical retrieval and Chroma semantic retrieval with:
 
-- `similarity_top_k=4`
+- `RETRIEVAL_BRANCH_TOP_K=8`
 - `SEMANTIC_SCORE_THRESHOLD=0.45`
+- `FUSED_TOP_K=4`
 
-The best match must meet the threshold. Otherwise, the tool records `doesnt have that info`.
+Semantic candidates below the threshold are removed. The semantic branch must receive the complete original query. After deterministic identifier extraction, the lexical branch may remove conversational and corpus-generic terms such as `CVE` and `KEV`; this normalization must never modify the preserved original query. BM25 must weight product, vendor, vulnerability-name, and description fields in descending order of lexical importance, and candidates require sufficient discriminating-term coverage. Reciprocal Rank Fusion combines the rankings by CVE ID using `1 / (60 + rank)` and returns at most four records. If neither branch returns evidence, the tool records `doesnt have that info`.
 
 The threshold is a calibrated policy value, not a universal constant. Any change requires evaluation against both relevant queries and adversarial near-matches.
 
+The runtime trace must expose the intent decision, interpreted target, ignored and retained lexical terms, lexical candidates, semantic candidates, empty-branch reasons, and the fused ranking separately. Raw BM25 and similarity scores are diagnostic signals and must not be added together directly.
+
 ### Original-query preservation
 
-During an agent run, the lookup tool must search using the original user query. This prevents the LLM from degrading retrieval by shortening or rewriting tool arguments, such as changing `any connect windows` to `connect windows`.
+Semantic retrieval must always use the original user query. The lexical branch may use a validated subject extracted by policy, but no LLM-generated tool argument may replace the original semantic input.
 
-## Agent contract
+## Runtime and grounding contract
 
-The top-level module must continue to expose:
+The top-level module must continue to expose `run_agent_query()`, `lookup_cisa_vulnerability()`, and `signal_out_of_scope_query()`. The bounded ReAct sequence is:
 
-- `llm`
-- `cisa_tool`
-- `exit_tool`
-- `AGENT_SYSTEM_PROMPT`
-- `create_agent()`
-- `run_agent_query()`
+1. Reason about `search`, `clarify`, or `refuse` using the layered policy.
+2. Execute the selected lookup, refusal, or human-handoff action.
+3. Record a typed `ToolObservation` with status, candidate CVE IDs, and evidence.
+4. For successful descriptive searches, ask the LLM for an `answer|refuse` decision and a subset of observed CVE IDs.
+5. Validate that every selected ID occurred in the observation.
+6. Resolve selected IDs through `catalog_by_cve` and call `render_catalog_matches()`.
 
-The ReAct agent has two allowed actions:
-
-1. `lookup_cisa_vulnerability` for CVEs, products, vendors, software, and vulnerability investigations.
-2. `signal_out_of_scope_query` for requests outside the CISA KEV domain.
-
-Every response must be checked against the runtime tool audit:
-
-- No tool call: retry, then fail closed.
-- Out-of-scope tool: validate the route against semantic relevance and return the canonical refusal when unsupported.
-- Lookup returning no evidence: return the canonical refusal.
-- Lookup returning evidence but model refusing it: retry, then return the retrieved evidence as the grounded fallback.
-- Empty output or runtime exception: retry once, then raise a descriptive error unless grounded evidence is available.
-
-The current audit variables are module-level state because LlamaIndex executes tools in child tasks and context-local writes do not propagate to the caller. Therefore, the supported runtime is sequential. Do not add concurrent query execution without replacing this mechanism with request-scoped state that survives tool-task boundaries.
+The LLM must not paraphrase final catalog facts. Unknown identifiers, empty retrieval, and out-of-scope requests return the canonical refusal. The loop must remain bounded; no step may recursively schedule another search.
 
 ## Offline execution contract
 
@@ -142,10 +139,11 @@ After changing ingestion, routing, prompts, dependencies, or thresholds:
 2. Rebuild the index if the schema or source data changed.
 3. Confirm collection count equals the number of valid source CVEs.
 4. Confirm selected exact CVEs have exactly one stored record.
-5. Test exact, partial, unknown, semantic, and unrelated queries.
-6. Run all 15 evaluation cases.
-7. Inspect `vulnradar_eval_report.csv` for `FAIL`, `ERROR`, blank output, or unexpected refusals.
-8. Update `README.md` when commands, limitations, or behavior change.
+5. Test exact, partial, unknown, lexical, semantic, fused, and unrelated queries.
+6. Run `python -m unittest discover -p 'test_*.py'` and `python run_retrieval_evals.py`.
+7. Run the 15-case end-to-end suite and the frozen 30-case policy suite.
+8. Inspect `vulnradar_eval_report.csv` for `FAIL`, `ERROR`, blank output, or unexpected refusals.
+9. Update `README.md` when commands, limitations, or behavior change.
 
 ## Repository layout
 
@@ -159,5 +157,6 @@ After changing ingestion, routing, prompts, dependencies, or thresholds:
 ├── react_agent.py
 ├── requirements.txt
 ├── run_evals.py
+├── run_policy_evals.py
 └── vulnradar_eval_report.csv
 ```

@@ -22,3 +22,16 @@ cisa_db/
 
 # Runtime output
 *.log
+
+# Generated evaluation results (queries and model responses stay local)
+vulnradar_eval_report.csv
+answerability_ab_report.csv
+ANSWERABILITY_EVALUATION.md
+
+# Generated submission artifact (may contain Office metadata)
+VulnRadar_Project_Submission.docx
+
+# Local planning documents
+PRD.md
+MVP_PLAN.md
+WEEK3_PLAN.md

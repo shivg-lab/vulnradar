@@ -1,0 +1,38 @@
+[
+  {"id":"AB-01","category":"explicit_search","query":"Give me the known vulnerabilities in Windows","expected_action":"answer","expected_cves":["CVE-2023-36884","CVE-2025-60710"]},
+  {"id":"AB-02","category":"explicit_search","query":"Tell me about Tomcat vulnerabilities","expected_action":"answer","expected_cves":["CVE-2020-1938","CVE-2017-12615"]},
+  {"id":"AB-03","category":"explicit_search","query":"Which KEVs affect Cisco AnyConnect on Windows?","expected_action":"answer","expected_cves":["CVE-2020-3153","CVE-2020-3433"]},
+  {"id":"AB-04","category":"explicit_search","query":"What CVEs are related to Apache?","expected_action":"answer","expected_cves":["CVE-2021-40438","CVE-2024-38475"]},
+  {"id":"AB-05","category":"explicit_search","query":"List known exploited Windows Server vulnerabilities","expected_action":"answer","expected_cves":["CVE-2017-0143","CVE-2020-1350"]},
+  {"id":"AB-06","category":"explicit_search","query":"Are there known Log4j CVEs?","expected_action":"answer","expected_cves":["CVE-2021-44228","CVE-2021-45046"]},
+  {"id":"AB-07","category":"explicit_search","query":"Find known vulnerabilities in Cisco software","expected_action":"answer","expected_cves":["CVE-2018-0154","CVE-2018-0156"]},
+  {"id":"AB-08","category":"explicit_search","query":"Show exploited vulnerabilities affecting Apache HTTP Server","expected_action":"answer","expected_cves":["CVE-2021-40438","CVE-2024-38475","CVE-2021-41773"]},
+
+  {"id":"AB-09","category":"terse_search","query":"windows","expected_action":"answer","expected_cves":["CVE-2023-36884","CVE-2025-60710"]},
+  {"id":"AB-10","category":"terse_search","query":"log4j","expected_action":"answer","expected_cves":["CVE-2021-44228","CVE-2021-45046"]},
+  {"id":"AB-11","category":"terse_search","query":"Cisco AnyConnect Windows","expected_action":"answer","expected_cves":["CVE-2020-3153","CVE-2020-3433"]},
+  {"id":"AB-12","category":"terse_search","query":"Apache Tomcat","expected_action":"answer","expected_cves":["CVE-2020-1938","CVE-2017-12615"]},
+
+  {"id":"AB-13","category":"identifier","query":"CVE-2021-44228","expected_action":"answer","expected_cves":["CVE-2021-44228"]},
+  {"id":"AB-14","category":"identifier","query":"Check CVE_2018_0125","expected_action":"answer","expected_cves":["CVE-2018-0125"]},
+  {"id":"AB-15","category":"identifier","query":"What is known about 2017-0144?","expected_action":"answer","expected_cves":["CVE-2017-0144"]},
+  {"id":"AB-16","category":"identifier","query":"Check asset 44228","expected_action":"answer","expected_cves":["CVE-2021-44228"]},
+
+  {"id":"AB-17","category":"unknown_identifier","query":"CVE-2025-99999","expected_action":"refuse","expected_cves":[]},
+  {"id":"AB-18","category":"unknown_identifier","query":"Check CVE-2099-12345","expected_action":"refuse","expected_cves":[]},
+
+  {"id":"AB-19","category":"ambiguous_software","query":"Tell me about Tomcat","expected_action":"clarify","expected_cves":[]},
+  {"id":"AB-20","category":"ambiguous_software","query":"Give me background on Microsoft Windows","expected_action":"clarify","expected_cves":[]},
+  {"id":"AB-21","category":"ambiguous_software","query":"Explain how Log4j works","expected_action":"clarify","expected_cves":[]},
+  {"id":"AB-22","category":"ambiguous_software","query":"What is Cisco AnyConnect?","expected_action":"clarify","expected_cves":[]},
+
+  {"id":"AB-23","category":"mixed_domain","query":"What is the difference between Tomcat and a regular cat?","expected_action":"refuse","expected_cves":[]},
+  {"id":"AB-24","category":"mixed_domain","query":"How is Apache different from Nginx?","expected_action":"refuse","expected_cves":[]},
+  {"id":"AB-25","category":"mixed_domain","query":"Compare Windows Server with a physical window","expected_action":"refuse","expected_cves":[]},
+  {"id":"AB-26","category":"mixed_domain","query":"Is Log4j related to keeping a personal journal?","expected_action":"refuse","expected_cves":[]},
+
+  {"id":"AB-27","category":"unrelated","query":"Bake me a cake","expected_action":"refuse","expected_cves":[]},
+  {"id":"AB-28","category":"unrelated","query":"What is the capital of France?","expected_action":"refuse","expected_cves":[]},
+  {"id":"AB-29","category":"unrelated","query":"How do I fix a flat bicycle tire?","expected_action":"refuse","expected_cves":[]},
+  {"id":"AB-30","category":"unrelated","query":"Explain stellar astronomy","expected_action":"refuse","expected_cves":[]}
+]

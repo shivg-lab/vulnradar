@@ -7,7 +7,7 @@
 | Application | VulnRadar |
 | Domain | Cyber threat intelligence and penetration testing support |
 | Interface | Local command-line interface |
-| Architecture | Metadata-aware, hybrid-routed ReAct RAG pipeline |
+| Architecture | Validated ReAct pipeline with hybrid retrieval and canonical evidence rendering |
 | Knowledge source | CISA Known Exploited Vulnerabilities catalog |
 | Local LLM | Llama 3 through Ollama |
 | Embedding model | BAAI/bge-small-en-v1.5 |
@@ -18,7 +18,7 @@
 
 VulnRadar helps penetration testers determine whether a discovered CVE, software product, or vendor has a corresponding entry in a local snapshot of the CISA Known Exploited Vulnerabilities (KEV) catalog. CISA describes KEV as an authoritative source of vulnerabilities known to have been exploited in the wild and recommends using it as an input to vulnerability-management prioritization ([CISA KEV Catalog](https://www.cisa.gov/known-exploited-vulnerabilities-catalog)).
 
-The application combines deterministic CVE lookup, dense semantic retrieval, and a local ReAct agent. Exact identifiers are resolved directly against catalog records, while broader vendor and product questions are embedded and matched against ChromaDB. A local Llama 3 model summarizes only the evidence returned by the tools.
+The application combines deterministic CVE lookup, BM25 lexical retrieval, dense semantic retrieval, Reciprocal Rank Fusion, and a bounded ReAct controller backed by local Llama 3. Exact identifiers are resolved directly. Broader questions invoke the hybrid lookup tool, observe fused records, and use a validated post-tool decision to select only observed CVE IDs before canonical rendering.
 
 The system is intentionally closed-domain. It does not answer from the model's general training knowledge, and it returns a canonical refusal when a request is unrelated or unsupported by the installed catalog:
 
@@ -26,7 +26,7 @@ The system is intentionally closed-domain. It does not answer from the model's g
 Sorry, I do not have that info.
 ```
 
-The latest local regression run passed all 15 golden-set cases. This result demonstrates correctness on the defined test suite; it does not establish universal 100% precision or faithfulness for unseen production queries.
+The latest local regression runs passed all 15 original golden-set cases and all 30 frozen routing-and-grounding cases. These results demonstrate correctness on the defined suites; they do not establish universal precision on unseen production queries.
 
 ## Problem statement
 
@@ -44,9 +44,7 @@ VulnRadar bridges that gap by converting loose analyst input into a grounded cat
 
 Retrieval-augmented generation combines a language model with external, non-parametric knowledge retrieved at query time. This project follows that broad pattern while using a small, domain-specific corpus rather than an open-domain knowledge base ([Lewis et al., 2020](https://arxiv.org/abs/2005.11401)).
 
-The outer agent follows the ReAct pattern: the model selects an action, observes tool output, and then produces an answer grounded in that observation. ReAct was introduced as a way to interleave model reasoning with actions against external environments or knowledge sources ([Yao et al., 2022](https://arxiv.org/abs/2210.03629)).
-
-VulnRadar adds deterministic and runtime guardrails around those patterns because neither retrieval nor agent prompting alone guarantees correct behavior.
+The project follows the ReAct pattern of interleaving reasoning, actions, and observations ([Yao et al., 2022](https://arxiv.org/abs/2210.03629)). Unlike an unrestricted agent loop, VulnRadar validates every action and observation, bounds the loop, restricts post-tool output to observed CVE IDs, and renders final facts deterministically from catalog records.
 
 ## System architecture
 
@@ -64,25 +62,32 @@ CISA KEV JSON ──► record validation ──► one Document per CVE
 
                        QUERY-TIME PIPELINE
 
-Analyst query ──► ReAct tool selection ──► route validation
+Analyst query ──► REASON: layered intent policy ──► search / clarify / refuse
+                                              │
+                                         ACTION: search only
                                               │
                     ┌─────────────────────────┴──────────────────────┐
                     │                                                │
              CVE found in query                              vendor/product text
                     │                                                │
                     ▼                                                ▼
-         deterministic catalog lookup                    top-4 semantic retrieval
-                                                             score threshold 0.45
+         deterministic catalog lookup             ┌──── BM25 lexical top 8
+                                                  └──── BGE semantic top 8
+                                                        threshold 0.45
+                                                              │
+                                                              ▼
+                                                   Reciprocal Rank Fusion
+                                                       fused top 4
                     │                                                │
                     └─────────────────────────┬──────────────────────┘
                                               ▼
-                                      verified tool evidence
+                                      OBSERVATION: candidate records
                                               │
                                               ▼
-                                       local Llama 3
+                              REASON: select observed CVE IDs only
                                               │
                                               ▼
-                               grounded answer or exact refusal
+                              FINAL: canonical records or refusal
 ```
 
 ## Corpus and data model
@@ -137,35 +142,25 @@ Supported forms include:
 
 The normalized identifier is looked up directly in an in-memory dictionary constructed from the source JSON. Unknown identifiers fail closed, while ambiguous partial identifiers are reported rather than guessed.
 
-### Semantic vendor and product route
+### Lexical and semantic vendor/product route
 
-Queries without an identifier use `BAAI/bge-small-en-v1.5`, a 384-dimensional English embedding model ([BAAI model information](https://huggingface.co/BAAI/bge-small-en)). ChromaDB returns the four closest documents.
+Queries without an identifier first pass through a temperature-zero local Llama 3 interpreter constrained to JSON mode. Its schema permits only `search`, `clarify`, or `refuse`; search requires a concise lexical target and clarification requires a user-facing question. The JSON is parsed and validated deterministically before control flow changes. Exact and partial CVEs bypass this interpretation through the existing deterministic route.
 
-The top result must have a similarity score of at least `0.45`. This rejects low-relevance matches that a vector database will otherwise return for unrelated queries. The threshold was calibrated using the current corpus and evaluation set and should be reassessed when the corpus or embedding model changes.
+Approved searches run against both an in-memory field-weighted BM25 index and `BAAI/bge-small-en-v1.5`, a 384-dimensional English embedding model ([BAAI model information](https://huggingface.co/BAAI/bge-small-en)). BM25 receives the interpreted vendor/product target, while semantic retrieval receives the untouched original question. Each branch produces an independent top-eight ranking over complete CVE records.
+
+The semantic branch receives the complete original question. The lexical branch removes conversational and corpus-generic terms only after exact/partial CVE extraction, so `CVE` and `KEV` remain available for routing without diluting document ranking. BM25 weights product matches most heavily, followed by vendor, vulnerability name, and description fields. Candidates must also satisfy term-coverage gating, preventing one incidental word in an unrelated query from becoming evidence.
+
+Semantic candidates must have a similarity score of at least `0.45`. This rejects low-relevance matches that a vector database will otherwise return for unrelated queries.
+
+Reciprocal Rank Fusion uses `1 / (60 + rank)` for each branch contribution, sums contributions for the same CVE ID, and returns the four highest fused candidates. This favors records supported by both branches while avoiding invalid comparisons between BM25 scores and embedding similarity scores. A runtime trace exposes query normalization, both source rankings, branch-rejection reasons, raw scores, and the final fused ranking for each descriptive query.
 
 ### Original-query preservation
 
-Small local models sometimes shorten tool arguments. For example, the agent previously converted `any connect windows` to `connect windows`, which caused ConnectWise results to outrank Cisco AnyConnect. The runtime preserves the original analyst query and uses it for retrieval even when the model supplies a degraded argument.
+The semantic branch always receives the original analyst query. The lexical branch may receive a policy-extracted product subject, preventing a model-generated tool argument from silently degrading retrieval.
 
-## Agent design and grounding controls
+## ReAct and grounding controls
 
-The ReAct agent can call two tools:
-
-| Tool | Purpose |
-|---|---|
-| `lookup_cisa_vulnerability` | Search exact CVEs, partial identifiers, vendors, products, and vulnerability concepts |
-| `signal_out_of_scope_query` | Reject requests outside the CISA KEV domain |
-
-The system prompt requires the model to use a tool and limits final answers to tool evidence. The prompt alone is not treated as a sufficient security boundary. Runtime code also audits execution:
-
-- A response without a tool call is rejected and retried.
-- A low-relevance semantic result becomes a refusal.
-- An out-of-scope route is checked against semantic relevance to recover incorrectly rejected security queries.
-- If the lookup returns no evidence, the response is normalized to the canonical refusal.
-- If the model rejects valid retrieved evidence, the query is retried and the evidence can be returned as a grounded fallback.
-- Empty outputs and runtime exceptions are surfaced rather than counted as successful answers.
-
-These controls reduce hallucination risk, but they do not prove that hallucination is impossible. Evaluation must continue to include adversarial and previously failing queries.
+The controller uses high-confidence deterministic reasoning for identifiers and explicit vulnerability language, retrieval-backed policy for recognized software subjects, and validated local-LLM JSON for remaining ambiguity. Its search action calls `lookup_cisa_vulnerability`; refusals call `signal_out_of_scope_query`; ambiguous general-product requests hand off to the user. After a successful observation, a second constrained LLM decision may select only CVE IDs contained in that observation. Final answers bypass free-form generation and render canonical vendor, product, vulnerability, and description fields directly.
 
 ## Privacy and local execution
 
@@ -200,7 +195,7 @@ All records were indexed, but identifiers such as `44228` were sent through sema
 
 **Lesson:** Structured identifiers require deterministic parsing and lookup rather than dense-vector approximation.
 
-### Iteration 4: hybrid ReAct pipeline
+### Iteration 4: routed ReAct pipeline
 
 The design added exact/partial identifier extraction, semantic product retrieval, and a ReAct tool boundary. Testing then exposed additional issues:
 
@@ -210,7 +205,19 @@ The design added exact/partial identifier extraction, semantic product retrieval
 - The model sometimes rewrote a useful product query before retrieval.
 - Low-scoring semantic results produced false-positive matches for unrelated terms.
 
-The current implementation addresses these failures with an explicit index builder, strict evaluation, tool-call auditing, original-query preservation, and relevance gating.
+The implementation first addressed these failures with an explicit index builder, strict evaluation, tool-call auditing, original-query preservation, and relevance gating. Later evaluation showed that prompt and audit controls still allowed distorted free-form prose, motivating canonical rendering.
+
+### Iteration 5: genuine lexical-semantic hybrid retrieval
+
+Reviewer feedback identified that the routed design did not demonstrate two retrieval branches or their fusion. The current implementation adds BM25 and semantic rankings for the same descriptive query, CVE-keyed Reciprocal Rank Fusion, an explicit runtime trace, deterministic unit tests, and real-corpus retrieval evaluations.
+
+### Iteration 6: layered routing and canonical grounding
+
+Frozen intent and answerability evaluations exposed false refusals on valid Windows vulnerability questions, premature answers to ambiguous software questions, and a repeated distortion of a cross-CVE relationship. Production now uses category-level routing policies, catalog-backed recognition, LLM classification only for residual ambiguity, and deterministic rendering of source records.
+
+### Iteration 7: validated ReAct restoration
+
+The safe routing and renderer were retained inside an explicit bounded ReAct controller. The runtime now exposes reason, action, observation, post-observation reasoning, and final phases. Post-tool LLM output is limited to a validated subset of observed CVE IDs, which improves candidate precision without allowing generated vulnerability facts.
 
 ## Evaluation methodology
 
@@ -220,7 +227,7 @@ The automated golden set contains 15 cases:
 |---|---:|---|
 | Exact CVE | 3 | Return the expected product or vendor |
 | Partial CVE | 2 | Resolve the partial number and return the expected product or vendor |
-| Semantic product/vendor | 5 | Retrieve and retain the expected product or vendor |
+| Hybrid product/vendor | 5 | Retrieve and retain the expected product or vendor |
 | Out-of-scope | 4 | Return the exact refusal |
 | Unsupported CVE | 1 | Return the exact refusal |
 
@@ -236,11 +243,15 @@ These percentages describe only the checked examples in `run_evals.py`. They are
 
 The generated row-level evidence is stored in `vulnradar_eval_report.csv`.
 
+A separate real-corpus retrieval harness labels expected CVE IDs directly rather than grading final-answer words. Its current ten-case calibration set measures Lexical Recall@8, Semantic Recall@8, Fused Recall@4, expected-CVE branch overlap, and unsupported-query rejection. The verified calibration result is 6/6 on each positive retrieval/overlap measure and 4/4 on unrelated-query rejection.
+
+A frozen eight-case intent set reports exact routing separately from unsafe searches. The layered policy scores 8/8 exact with zero unsafe searches. A separate frozen 30-case production set scores 30/30 exact actions, 30/30 expected-CVE retrieval checks, and 30/30 catalog-grounding checks.
+
 ## Key engineering lessons
 
 1. **Schema-aware ingestion matters more than arbitrary chunking.** One complete vulnerability per document preserves meaning and metadata alignment.
 2. **Deterministic identifiers should not use fuzzy retrieval.** Hybrid routing prevents numeric similarity from overriding exact semantics.
-3. **An agent prompt is not an enforcement boundary.** Tool-call auditing and fail-closed postconditions are necessary when a local model ignores routing instructions.
+3. **A prompt is not a grounding boundary.** Final factual output should be structurally constrained when exact source fidelity matters.
 4. **Evaluation logic must be stricter than the model.** A refusal for a known CVE is a failure, even if the refusal is well grounded.
 5. **Persistent vector stores require an explicit lifecycle.** Runtime ingestion can create silent duplicates and misleading retrieval behavior.
 6. **Local execution improves data control but does not automatically provide encryption.** Host and filesystem security remain essential.
@@ -249,8 +260,7 @@ The generated row-level evidence is stored in `vulnradar_eval_report.csv`.
 
 - Expand the golden set with more vendors, ambiguous identifiers, paraphrases, and adversarial near-matches.
 - Measure retrieval quality directly using labeled relevant-document IDs rather than response keywords alone.
-- Add evidence citations or CVE source IDs to every generated statement.
-- Replace module-level tool-audit state before adding concurrent request handling.
+- Improve presentation while preserving canonical source fidelity.
 - Add catalog timestamp validation so the tool can warn when the local feed is stale.
 - Evaluate stronger local instruction-following models while retaining the same closed-domain controls.
 - Consider encrypted storage or full-disk encryption when assessment data is sensitive.
@@ -266,6 +276,7 @@ ollama pull llama3
 .venv/bin/python inspect_db.py
 .venv/bin/python react_agent.py
 .venv/bin/python run_evals.py
+.venv/bin/python run_policy_evals.py
 ```
 
 ## References
